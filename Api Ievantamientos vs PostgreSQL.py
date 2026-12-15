@@ -141,6 +141,29 @@ URL_LEVANTAMIENTOS = (
 TABLA_DESTINO = '"Medidores"."Levantamiento"'
 ESQUEMA_TEMP = "Medidores"
 
+# Mapeo explícito: columna en tabla destino ("Levantamiento") -> columna origen en df_lev
+MAPEO_COLUMNAS_DESTINO = {
+    "medidorId": "medidorId",
+    "serie": "serie",
+    "toma": "toma",
+    "domicilio": "domicilio",
+    "colonia": "colonia",
+    "latitud": "latitud",
+    "longitud": "longitud",
+    "precisionG": "precisionGps",
+    "ajusteManu": "ajusteManual",
+    "observacio": "observaciones",
+    "usuarioNom": "usuarioNombre",
+    "fechaRegis": "fechaRegistro",
+    "fechaModif": "fechaModificacion",
+    "activo": "activo",
+    "Predio_Viv": "Predio_Viv",
+    "Latitud_1": "Latitud",
+    "Longitud_1": "Longitud",
+    "geom": "geom",
+    "_Ultima_ac": "_Ultima_actualizacion",
+}
+
 
 def obtener_motor_postgres():
   pg = st.secrets["postgres"]
@@ -448,15 +471,25 @@ def ejecutar_sincronizacion_levantamientos(
   total_descargados = len(df_lev)
   actualizar_progreso(
       0.60,
-      f"[PASO 2/2] {total_descargados:,} registros listos. Insertando todo lo nuevo sin tocar los existentes...",
+      f"[PASO 2/2] {total_descargados:,} registros listos. Insertando todo lo"
+      " nuevo sin tocar los existentes...",
   )
 
   try:
     engine_pg = obtener_motor_postgres()
 
-    # 1. Cargamos los datos a una tabla temporal en PostgreSQL
+    # Renombrar columnas del DataFrame a los nombres reales de la tabla destino
+    renombrar_dict = {
+        col_api: col_db
+        for col_db, col_api in MAPEO_COLUMNAS_DESTINO.items()
+        if col_api in df_lev.columns
+    }
+    df_sync = df_lev[list(renombrar_dict.keys())].rename(
+        columns=renombrar_dict
+    )
+
     temp_table_name = "tmp_levantamientos_sync"
-    df_lev.to_sql(
+    df_sync.to_sql(
         temp_table_name,
         con=engine_pg,
         schema=ESQUEMA_TEMP,
@@ -465,31 +498,65 @@ def ejecutar_sincronizacion_levantamientos(
         chunksize=5000,
     )
 
-    # 2. Obtenemos las columnas de la tabla temporal excepto 'fid'
     with engine_pg.connect() as conn:
-      cols_result = conn.execute(
-          text(f"""
-                SELECT column_name 
-                FROM information_schema.columns 
-                WHERE table_schema = '{ESQUEMA_TEMP}' 
-                  AND table_name = '{temp_table_name}'
-                  AND column_name != 'fid'
+      # Consultar columnas reales de "Medidores"."Levantamiento" (excepto 'id' y 'fid')
+      destino_cols_res = conn.execute(
+          text("""
+                SELECT column_name, data_type, udt_name
+                FROM information_schema.columns
+                WHERE table_schema = 'Medidores'
+                  AND table_name = 'Levantamiento'
+                  AND column_name NOT IN ('id', 'fid')
             """)
       )
-      columnas = [row[0] for row in cols_result]
+      destino_info = {
+          row[0]: {"data_type": row[1], "udt_name": row[2]}
+          for row in destino_cols_res
+      }
 
-    cols_str = ", ".join([f'"{c}"' for c in columnas])
-    cols_t_str = ", ".join([f't."{c}"' for c in columnas])
+      temp_cols_res = conn.execute(
+          text(f"""
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = '{ESQUEMA_TEMP}'
+                  AND table_name = '{temp_table_name}'
+            """)
+      )
+      temp_cols = {row[0] for row in temp_cols_res}
 
-    # 3. Inserción abierta: Inserta todo lo que venga de la API si la serie no existe previamente, sin filtrar blancos o nulos.
+    columnas_a_insertar = [c for c in destino_info.keys() if c in temp_cols]
+    if not columnas_a_insertar:
+      raise RuntimeError(
+          "No hay columnas coincidentes entre el DataFrame y"
+          " Medidores.Levantamiento."
+      )
+
+    cols_insert_list = ['"fid"']
+    cols_select_list = [
+        f"(SELECT COALESCE(MAX(fid), 0) FROM {TABLA_DESTINO}) +"
+        " ROW_NUMBER() OVER () AS fid"
+    ]
+
+    for c in columnas_a_insertar:
+      cols_insert_list.append(f'"{c}"')
+      if c == "geom" and destino_info[c]["udt_name"] == "geometry":
+        cols_select_list.append(
+            f'CASE WHEN t."geom" IS NOT NULL AND t."geom" != \'\' '
+            f'THEN ST_GeomFromText(t."geom", 32613) ELSE NULL END AS "geom"'
+        )
+      else:
+        cols_select_list.append(f't."{c}"')
+
+    cols_str = ", ".join(cols_insert_list)
+    cols_t_str = ", ".join(cols_select_list)
+
     query_insert_todo = text(f"""
-        INSERT INTO {TABLA_DESTINO} ("fid", {cols_str})
-        SELECT 
-            (SELECT COALESCE(MAX(fid), 0) FROM {TABLA_DESTINO}) + ROW_NUMBER() OVER () AS fid,
+        INSERT INTO {TABLA_DESTINO} ({cols_str})
+        SELECT
             {cols_t_str}
         FROM "{ESQUEMA_TEMP}"."{temp_table_name}" t
         WHERE NOT EXISTS (
-            SELECT 1 FROM {TABLA_DESTINO} l 
+            SELECT 1 FROM {TABLA_DESTINO} l
             WHERE l.serie IS NOT DISTINCT FROM t.serie
         );
     """)
@@ -502,8 +569,9 @@ def ejecutar_sincronizacion_levantamientos(
 
     actualizar_progreso(
         1.0,
-        f"🎉 [CICLO EXITOSO] Sincronización completada."
-        f" Se evaluaron {total_descargados:,} registros de la API. Los existentes se respetaron intactos.",
+        f"🎉 [CICLO EXITOSO] Sincronización completada. Se evaluaron"
+        f" {total_descargados:,} registros de la API. Los existentes se"
+        " respetaron intactos.",
     )
     return True
   except Exception as ex:
@@ -836,8 +904,8 @@ with tab1:
           con=engine_pg,
           params={"lim": t2_filas, "off": (t2_pag - 1) * t2_filas},
       )
-      if "_Ultima_actualizacion" in df_t2.columns:
-        df_t2_vista = df_t2.drop(columns=["_Ultima_actualizacion"])
+      if "_Ultima_ac" in df_t2.columns:
+        df_t2_vista = df_t2.drop(columns=["_Ultima_ac"])
       else:
         df_t2_vista = df_t2
 
@@ -954,5 +1022,3 @@ with tab2:
             st.rerun()
           else:
             st.error("Ocurrió un error durante la sincronización.")
-
-
