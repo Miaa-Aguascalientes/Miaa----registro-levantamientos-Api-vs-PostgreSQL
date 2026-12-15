@@ -775,7 +775,7 @@ with col_info:
     st.markdown(
         """
             <h4 style="margin-top: 0; color: #f8fafc; font-size: 18px;">
-                Gestión Exclusiva de la Tabla <code>Usuarios.levantamientos</code>
+                Gestión Exclusiva de la Tabla <code>Medidores.levantamientos</code>
             </h4>
             <p style="font-size: 13px; color: #94a3b8; margin-bottom: 10px;">
                 Este programa apunta directamente al esquema <b>Usuarios</b> y la tabla <b>levantamientos</b> en PostgreSQL con geometría nativa PostGIS <code>geometry(POINT, 32613)</code> y carga incremental inteligente sin sobrescribir ediciones externas.
@@ -790,14 +790,14 @@ st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
 # 9. PESTAÑAS DE LA APLICACIÓN
 # ==========================================
 tab1, tab2 = st.tabs([
-    "🚰 Tabla PostgreSQL: Usuarios.levantamientos",
+    "🚰 Tabla PostgreSQL: Medidores.levantamientos",
     "🔍 Explorador API Levantamientos",
 ])
 
 with tab1:
   st.markdown(
       "<p style='font-size:16px; font-weight:bold; margin-bottom:10px;'>Registros"
-      " almacenados en la tabla PostgreSQL: <code>Usuarios.levantamientos</code></p>",
+      " almacenados en la tabla PostgreSQL: <code>Medidores.levantamientos</code></p>",
       unsafe_allow_html=True,
   )
   if total_registros_db > 0:
@@ -828,7 +828,7 @@ with tab1:
     except Exception as e:
       st.error(f"Error al cargar datos de PostgreSQL: {e}")
   else:
-    st.warning("No hay registros en la tabla `Usuarios.levantamientos`.")
+    st.warning("No hay registros en la tabla `Medidores.levantamientos`.")
 
 with tab2:
   st.subheader(
@@ -919,14 +919,14 @@ with tab2:
     with st.container(border=True):
       st.markdown(
           "#### ⚙ Sincronización Manual hacia la Tabla"
-          " `Usuarios.levantamientos`"
+          " `Medidores.levantamientos`"
       )
       st.markdown(
           "Ejecuta la sincronización inmediata para guardar estos datos en"
           " tu base de datos."
       )
       if st.button(
-          "Sincronizar a la Tabla 'Usuarios.levantamientos'",
+          "Sincronizar a la Tabla 'Medidores.levantamientos'",
           key="btn_sinc_levantamientos_manual",
           type="primary",
       ):
