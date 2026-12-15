@@ -436,6 +436,57 @@ def consultar_api_levantamientos_todos(size_lote=200):
 # ==========================================
 # 4. FUNCIÓN DE SINCRONIZACIÓN (INSERTA TODO SIN SOBREESCRIBIR)
 # ==========================================
+def construir_expresion_cast_sql(col_name, dest_udt, temp_udt):
+  """Genera la expresión SQL con conversión segura entre tipos de tabla temporal y destino."""
+  if col_name == "geom" and dest_udt == "geometry":
+    return (
+        'CASE WHEN t."geom" IS NOT NULL AND t."geom" != \'\' '
+        'THEN ST_GeomFromText(t."geom", 32613) ELSE NULL END AS "geom"'
+    )
+
+  # Boolean en temporal -> Entero o Numérico en destino (ej. ajusteManu, activo)
+  if temp_udt == "bool" and dest_udt in (
+      "int2",
+      "int4",
+      "int8",
+      "numeric",
+      "float4",
+      "float8",
+  ):
+    return (
+        f'CASE WHEN t."{col_name}" IS TRUE THEN 1 '
+        f'WHEN t."{col_name}" IS FALSE THEN 0 '
+        f'ELSE NULL END::{dest_udt} AS "{col_name}"'
+    )
+
+  # Texto en temporal -> Entero o Numérico en destino
+  if temp_udt in ("text", "varchar", "bpchar") and dest_udt in (
+      "int2",
+      "int4",
+      "int8",
+      "numeric",
+      "float4",
+      "float8",
+  ):
+    return (
+        f'NULLIF(TRIM(t."{col_name}"::text), \'\')::{dest_udt} AS "{col_name}"'
+    )
+
+  # Destino texto/varchar -> asegurar texto limpio (evita fallo con timestamps o números)
+  if dest_udt in ("text", "varchar", "bpchar") and temp_udt not in (
+      "text",
+      "varchar",
+      "bpchar",
+  ):
+    return f't."{col_name}"::text AS "{col_name}"'
+
+  # Mismo tipo o cast directo compatible en PostgreSQL
+  if dest_udt != temp_udt:
+    return f't."{col_name}"::{dest_udt} AS "{col_name}"'
+
+  return f't."{col_name}"'
+
+
 def ejecutar_sincronizacion_levantamientos(
     barra_progreso_placeholder=None,
     texto_estado_placeholder=None,
@@ -499,7 +550,7 @@ def ejecutar_sincronizacion_levantamientos(
     )
 
     with engine_pg.connect() as conn:
-      # Consultar columnas reales de "Medidores"."Levantamiento" (excepto 'id' y 'fid')
+      # Consultar columnas y tipos reales de "Medidores"."Levantamiento" (excepto 'id' y 'fid')
       destino_cols_res = conn.execute(
           text("""
                 SELECT column_name, data_type, udt_name
@@ -516,15 +567,18 @@ def ejecutar_sincronizacion_levantamientos(
 
       temp_cols_res = conn.execute(
           text(f"""
-                SELECT column_name
+                SELECT column_name, data_type, udt_name
                 FROM information_schema.columns
                 WHERE table_schema = '{ESQUEMA_TEMP}'
                   AND table_name = '{temp_table_name}'
             """)
       )
-      temp_cols = {row[0] for row in temp_cols_res}
+      temp_info = {
+          row[0]: {"data_type": row[1], "udt_name": row[2]}
+          for row in temp_cols_res
+      }
 
-    columnas_a_insertar = [c for c in destino_info.keys() if c in temp_cols]
+    columnas_a_insertar = [c for c in destino_info.keys() if c in temp_info]
     if not columnas_a_insertar:
       raise RuntimeError(
           "No hay columnas coincidentes entre el DataFrame y"
@@ -539,13 +593,12 @@ def ejecutar_sincronizacion_levantamientos(
 
     for c in columnas_a_insertar:
       cols_insert_list.append(f'"{c}"')
-      if c == "geom" and destino_info[c]["udt_name"] == "geometry":
-        cols_select_list.append(
-            f'CASE WHEN t."geom" IS NOT NULL AND t."geom" != \'\' '
-            f'THEN ST_GeomFromText(t."geom", 32613) ELSE NULL END AS "geom"'
-        )
-      else:
-        cols_select_list.append(f't."{c}"')
+      expr_sql = construir_expresion_cast_sql(
+          c,
+          destino_info[c]["udt_name"],
+          temp_info[c]["udt_name"],
+      )
+      cols_select_list.append(expr_sql)
 
     cols_str = ", ".join(cols_insert_list)
     cols_t_str = ", ".join(cols_select_list)
@@ -557,7 +610,7 @@ def ejecutar_sincronizacion_levantamientos(
         FROM "{ESQUEMA_TEMP}"."{temp_table_name}" t
         WHERE NOT EXISTS (
             SELECT 1 FROM {TABLA_DESTINO} l
-            WHERE l.serie IS NOT DISTINCT FROM t.serie
+            WHERE l.serie::text IS NOT DISTINCT FROM t.serie::text
         );
     """)
 
