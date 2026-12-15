@@ -13,7 +13,7 @@ import streamlit as st
 ZONA_MEXICO = ZoneInfo("America/Mexico_City")
 
 st.set_page_config(
-    page_title="Levantamientos MIAA",
+    page_title="Sistema Scada - Levantamientos MIAA",
     page_icon="https://www.miaa.mx/favicon.ico",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -149,7 +149,7 @@ def obtener_total_registros_levantamientos_db():
   try:
     engine_pg = obtener_motor_postgres()
     with engine_pg.connect() as conn:
-      result = conn.execute(text('SELECT COUNT(*) FROM "Usuarios"."levantamientos"'))
+      result = conn.execute(text('SELECT COUNT(*) FROM "Medidores"."levantamientos"'))
       return result.scalar()
   except Exception as e:
     agregar_log(f"⚠️ [AVISO DB] No se pudo obtener el conteo de registros: {e}")
@@ -480,13 +480,13 @@ def ejecutar_sincronizacion_levantamientos(
 
     # 3. Inserción abierta: Inserta todo lo que venga de la API si la serie no existe previamente, sin filtrar blancos o nulos.
     query_insert_todo = text(f"""
-        INSERT INTO "Usuarios"."levantamientos" ("fid", {cols_str})
+        INSERT INTO "Medidores"."levantamientos" ("fid", {cols_str})
         SELECT 
-            (SELECT COALESCE(MAX(fid), 0) FROM "Usuarios"."levantamientos") + ROW_NUMBER() OVER () AS fid,
+            (SELECT COALESCE(MAX(fid), 0) FROM "Medidores"."levantamientos") + ROW_NUMBER() OVER () AS fid,
             {cols_t_str}
         FROM "Usuarios"."{temp_table_name}" t
         WHERE NOT EXISTS (
-            SELECT 1 FROM "Usuarios"."levantamientos" l 
+            SELECT 1 FROM "Medidores"."levantamientos" l 
             WHERE l.serie IS NOT DISTINCT FROM t.serie
         );
     """)
@@ -624,7 +624,7 @@ with st.sidebar:
         try:
           engine_pg = obtener_motor_postgres()
           with engine_pg.begin() as conn:
-            conn.execute(text('TRUNCATE TABLE "Usuarios"."levantamientos"'))
+            conn.execute(text('TRUNCATE TABLE "Medidores"."levantamientos"'))
           agregar_log("🗑️ [TABLA VACIADA] Se eliminaron todos los registros.")
           st.success("¡Tabla vaciada correctamente!")
         except Exception as ex:
@@ -814,7 +814,7 @@ with tab1:
       )
       df_t2 = pd.read_sql(
           text(
-              'SELECT * FROM "Usuarios"."levantamientos" LIMIT :lim OFFSET :off'
+              'SELECT * FROM "Medidores"."levantamientos" LIMIT :lim OFFSET :off'
           ),
           con=engine_pg,
           params={"lim": t2_filas, "off": (t2_pag - 1) * t2_filas},
