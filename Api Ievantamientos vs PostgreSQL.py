@@ -138,6 +138,9 @@ URL_LEVANTAMIENTOS = (
     "https://prelec.miaa.mx/msvc-tecnica/medidores/levantamientos"
 )
 
+TABLA_DESTINO = '"Medidores"."Levantamiento"'
+ESQUEMA_TEMP = "Medidores"
+
 
 def obtener_motor_postgres():
   pg = st.secrets["postgres"]
@@ -149,7 +152,7 @@ def obtener_total_registros_levantamientos_db():
   try:
     engine_pg = obtener_motor_postgres()
     with engine_pg.connect() as conn:
-      result = conn.execute(text('SELECT COUNT(*) FROM "Medidores"."Levantamientos"'))
+      result = conn.execute(text(f"SELECT COUNT(*) FROM {TABLA_DESTINO}"))
       return result.scalar()
   except Exception as e:
     agregar_log(f"⚠️ [AVISO DB] No se pudo obtener el conteo de registros: {e}")
@@ -456,7 +459,7 @@ def ejecutar_sincronizacion_levantamientos(
     df_lev.to_sql(
         temp_table_name,
         con=engine_pg,
-        schema="Usuarios",
+        schema=ESQUEMA_TEMP,
         if_exists="replace",
         index=False,
         chunksize=5000,
@@ -468,7 +471,7 @@ def ejecutar_sincronizacion_levantamientos(
           text(f"""
                 SELECT column_name 
                 FROM information_schema.columns 
-                WHERE table_schema = 'Usuarios' 
+                WHERE table_schema = '{ESQUEMA_TEMP}' 
                   AND table_name = '{temp_table_name}'
                   AND column_name != 'fid'
             """)
@@ -480,20 +483,22 @@ def ejecutar_sincronizacion_levantamientos(
 
     # 3. Inserción abierta: Inserta todo lo que venga de la API si la serie no existe previamente, sin filtrar blancos o nulos.
     query_insert_todo = text(f"""
-        INSERT INTO "Medidores"."Levantamientos" ("fid", {cols_str})
+        INSERT INTO {TABLA_DESTINO} ("fid", {cols_str})
         SELECT 
-            (SELECT COALESCE(MAX(fid), 0) FROM "Medidores"."Levantamientos") + ROW_NUMBER() OVER () AS fid,
+            (SELECT COALESCE(MAX(fid), 0) FROM {TABLA_DESTINO}) + ROW_NUMBER() OVER () AS fid,
             {cols_t_str}
-        FROM "Usuarios"."{temp_table_name}" t
+        FROM "{ESQUEMA_TEMP}"."{temp_table_name}" t
         WHERE NOT EXISTS (
-            SELECT 1 FROM "Medidores"."Levantamientos" l 
+            SELECT 1 FROM {TABLA_DESTINO} l 
             WHERE l.serie IS NOT DISTINCT FROM t.serie
         );
     """)
 
     with engine_pg.begin() as conn:
       conn.execute(query_insert_todo)
-      conn.execute(text(f'DROP TABLE IF EXISTS "Usuarios"."{temp_table_name}"'))
+      conn.execute(
+          text(f'DROP TABLE IF EXISTS "{ESQUEMA_TEMP}"."{temp_table_name}"')
+      )
 
     actualizar_progreso(
         1.0,
@@ -613,18 +618,27 @@ with st.sidebar:
   st.markdown("#### ⚠️ Zona de Peligro")
 
   if not st.session_state.confirmar_borrado_total:
-    if st.button("🗑️ Vaciar Tabla Levantamientos", type="secondary", use_container_width=True):
+    if st.button(
+        "🗑️ Vaciar Tabla Levantamiento",
+        type="secondary",
+        use_container_width=True,
+    ):
       st.session_state.confirmar_borrado_total = True
       st.rerun()
   else:
     st.warning("¿Estás seguro? Se borrarán TODOS los registros.")
     col_b1, col_b2 = st.columns(2)
     with col_b1:
-      if st.button("Sí, vaciar", type="primary", use_container_width=True, key="btn_si_vaciar"):
+      if st.button(
+          "Sí, vaciar",
+          type="primary",
+          use_container_width=True,
+          key="btn_si_vaciar",
+      ):
         try:
           engine_pg = obtener_motor_postgres()
           with engine_pg.begin() as conn:
-            conn.execute(text('TRUNCATE TABLE "Medidores"."Levantamientos"'))
+            conn.execute(text(f"TRUNCATE TABLE {TABLA_DESTINO}"))
           agregar_log("🗑️ [TABLA VACIADA] Se eliminaron todos los registros.")
           st.success("¡Tabla vaciada correctamente!")
         except Exception as ex:
@@ -635,7 +649,12 @@ with st.sidebar:
         time.sleep(1)
         st.rerun()
     with col_b2:
-      if st.button("Cancelar", type="secondary", use_container_width=True, key="btn_no_vaciar"):
+      if st.button(
+          "Cancelar",
+          type="secondary",
+          use_container_width=True,
+          key="btn_no_vaciar",
+      ):
         st.session_state.confirmar_borrado_total = False
         st.rerun()
 
@@ -671,7 +690,7 @@ with col_ind2:
         <div class="metric-card">
             <div style="font-size: 28px; margin-right: 15px;">📊</div>
             <div class="metric-content">
-                <div class="metric-title">TOTAL REGISTROS TABLA LEVANTAMIENTOS (DB)</div>
+                <div class="metric-title">TOTAL REGISTROS TABLA LEVANTAMIENTO (DB)</div>
                 <div class="metric-value">{total_registros_db:,}</div>
             </div>
         </div>
@@ -702,7 +721,7 @@ barra_progreso_placeholder = st.empty()
 
 col_consola, col_info = st.columns([1, 1], gap="medium")
 with col_consola:
-  st.markdown("#### 🖥️ Consola de Registros (Tabla Levantamientos)")
+  st.markdown("#### 🖥️ Consola de Registros (Tabla Levantamiento)")
   consola_placeholder = st.empty()
   logs_html = "<br>".join(st.session_state.logs)
   consola_placeholder.markdown(
@@ -775,10 +794,10 @@ with col_info:
     st.markdown(
         """
             <h4 style="margin-top: 0; color: #f8fafc; font-size: 18px;">
-                Gestión Exclusiva de la Tabla <code>Medidores.levantamientos</code>
+                Gestión Exclusiva de la Tabla <code>Medidores.Levantamiento</code>
             </h4>
             <p style="font-size: 13px; color: #94a3b8; margin-bottom: 10px;">
-                Este programa apunta directamente al esquema <b>Usuarios</b> y la tabla <b>levantamientos</b> en PostgreSQL con geometría nativa PostGIS <code>geometry(POINT, 32613)</code> y carga incremental inteligente sin sobrescribir ediciones externas.
+                Este programa apunta directamente al esquema <b>Medidores</b> y la tabla <b>Levantamiento</b> en PostgreSQL con geometría nativa PostGIS <code>geometry(POINT, 32613)</code> y carga incremental inteligente sin sobrescribir ediciones externas.
             </p>
         """,
         unsafe_allow_html=True,
@@ -790,14 +809,14 @@ st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
 # 9. PESTAÑAS DE LA APLICACIÓN
 # ==========================================
 tab1, tab2 = st.tabs([
-    "🚰 Tabla PostgreSQL: Medidores.levantamientos",
+    "🚰 Tabla PostgreSQL: Medidores.Levantamiento",
     "🔍 Explorador API Levantamientos",
 ])
 
 with tab1:
   st.markdown(
       "<p style='font-size:16px; font-weight:bold; margin-bottom:10px;'>Registros"
-      " almacenados en la tabla PostgreSQL: <code>Medidores.levantamientos</code></p>",
+      " almacenados en la tabla PostgreSQL: <code>Medidores.Levantamiento</code></p>",
       unsafe_allow_html=True,
   )
   if total_registros_db > 0:
@@ -813,9 +832,7 @@ with tab1:
           "Seleccionar página", range(1, t2_total_pags + 1), key="select_pag_t2"
       )
       df_t2 = pd.read_sql(
-          text(
-              'SELECT * FROM "Medidores"."Levantamientos" LIMIT :lim OFFSET :off'
-          ),
+          text(f"SELECT * FROM {TABLA_DESTINO} LIMIT :lim OFFSET :off"),
           con=engine_pg,
           params={"lim": t2_filas, "off": (t2_pag - 1) * t2_filas},
       )
@@ -828,7 +845,7 @@ with tab1:
     except Exception as e:
       st.error(f"Error al cargar datos de PostgreSQL: {e}")
   else:
-    st.warning("No hay registros en la tabla `Medidores.levantamientos`.")
+    st.warning("No hay registros en la tabla `Medidores.Levantamiento`.")
 
 with tab2:
   st.subheader(
@@ -919,14 +936,14 @@ with tab2:
     with st.container(border=True):
       st.markdown(
           "#### ⚙ Sincronización Manual hacia la Tabla"
-          " `Medidores.levantamientos`"
+          " `Medidores.Levantamiento`"
       )
       st.markdown(
           "Ejecuta la sincronización inmediata para guardar estos datos en"
           " tu base de datos."
       )
       if st.button(
-          "Sincronizar a la Tabla 'Medidores.levantamientos'",
+          "Sincronizar a la Tabla 'Medidores.Levantamiento'",
           key="btn_sinc_levantamientos_manual",
           type="primary",
       ):
@@ -937,3 +954,5 @@ with tab2:
             st.rerun()
           else:
             st.error("Ocurrió un error durante la sincronización.")
+
+
